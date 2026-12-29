@@ -205,6 +205,8 @@ class CameraController(
         applyRequestedZoom()
     }
 
+    val hasImageCapture: Boolean get() = imageCapture != null
+
     fun captureHighResolution(
         onCaptured: (Bitmap) -> Unit,
         onError: (Throwable) -> Unit,

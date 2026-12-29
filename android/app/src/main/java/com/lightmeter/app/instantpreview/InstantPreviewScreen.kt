@@ -3,6 +3,13 @@ package com.lightmeter.app.instantpreview
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,8 +24,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,35 +32,33 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -63,11 +66,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lightmeter.app.R
+import com.lightmeter.app.filmpreview.FilmPhotoSaver
 import com.lightmeter.app.metering.MeteringConfig
 import com.lightmeter.app.metering.MeteringMode
-import com.lightmeter.app.ui.CameraPreviewView
-import kotlinx.coroutines.delay
+import com.lightmeter.app.ui.*
+import com.lightmeter.app.ui.theme.AppThemeStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class InstantSelector {
     CAMERA,
@@ -114,350 +123,191 @@ private val filmOptions = listOf(
 )
 
 @Composable
-fun InstantPreviewRoute(onExit: () -> Unit) {
-    val context = LocalContext.current
-    var hasCameraPermission by remember {
-        mutableStateOf(context.hasCameraPermission())
-    }
-    var cameraSessionId by rememberSaveable { mutableStateOf(0) }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasCameraPermission = granted
-        if (granted) cameraSessionId += 1
-    }
-
-    BackHandler(onBack = onExit)
-
-    InstantPreviewWorkspace(
-        hasCameraPermission = hasCameraPermission,
-        cameraSessionId = cameraSessionId,
-        onBack = onExit,
-        onRequestPermission = {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
-        },
-    )
-}
-
-@Composable
-private fun InstantPreviewWorkspace(
-    hasCameraPermission: Boolean,
-    cameraSessionId: Int,
-    onBack: () -> Unit,
-    onRequestPermission: () -> Unit,
+fun InstantPreviewRoute(
+    onExit: () -> Unit, themeStyle: AppThemeStyle, onThemeStyleChanged: (AppThemeStyle) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hasPermission by remember { mutableStateOf(context.hasCameraPermission()) }
+    var requested by rememberSaveable { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasPermission = it
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasPermission = context.hasCameraPermission()
+    }
     var selector by rememberSaveable { mutableStateOf<InstantSelector?>(null) }
     var selectedCameraId by rememberSaveable { mutableStateOf(cameraOptions.first().id) }
     var selectedFilmId by rememberSaveable { mutableStateOf(filmOptions.first().id) }
-    val selectedCamera = cameraOptions.first { it.id == selectedCameraId }
-    val selectedFilm = filmOptions.first { it.id == selectedFilmId }
+    val camera = cameraOptions.first { it.id == selectedCameraId }
+    val film = filmOptions.first { it.id == selectedFilmId }
+    var settings by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
+    var request by remember { mutableStateOf(0) }
+    var capturing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var ready by remember(hasPermission) { mutableStateOf(false) }
+    var photo by remember { mutableStateOf<Bitmap?>(null) }
+    val result = photo
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(INSTANT_PANEL_COLOR),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            InstantTopControls(
-                onBack = onBack,
-                onOpenSettings = {},
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(INSTANT_TOOLBAR_GREEN)
-                    .statusBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-            )
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(INSTANT_PANEL_COLOR),
-            ) {
-                val compact = maxHeight < 650.dp
-                val controlPanelHeight = if (compact) 184.dp else 196.dp
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(INSTANT_TOOLBAR_GREEN),
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(PREVIEW_ASPECT_RATIO)
-                        .offset(y = (-1).dp)
-                        .background(Color.Black),
-                ) {
-                    InstantFilmViewfinder(
-                        frameResource = selectedFilm.frameResource,
-                        hasCameraPermission = hasCameraPermission,
-                        cameraSessionId = cameraSessionId,
-                        onRequestPermission = onRequestPermission,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-
-                InstantControlPanel(
-                    cameraImageResource = selectedCamera.imageResource,
-                    filmImageResource = selectedFilm.imageResource,
-                    captureEnabled = hasCameraPermission,
-                    onCameraClick = { selector = InstantSelector.CAMERA },
-                    onFilmClick = { selector = InstantSelector.FILM },
-                    compact = compact,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(controlPanelHeight),
-                )
+    fun back() {
+        when {
+            saving -> Unit
+            selector != null -> selector = null
+            capturing -> capturing = false
+            photo != null -> photo = null
+            else -> onExit()
+        }
+    }
+    BackHandler { back() }
+    fun save() {
+        val image = photo ?: return
+        if (saving) return
+        saving = true
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                FilmPhotoSaver.save(context.applicationContext, image).isSuccess
             }
-        }
-
-        selector?.let { activeSelector ->
-            InstantSelectorSheet(
-                selector = activeSelector,
-                selectedCameraId = selectedCameraId,
-                selectedFilmId = selectedFilmId,
-                onDismiss = { selector = null },
-                onCameraSelected = {
-                    selectedCameraId = it
-                    selector = null
-                },
-                onFilmSelected = {
-                    selectedFilmId = it
-                    selector = null
-                },
-            )
+            saving = false
+            Toast.makeText(context, if (saved) "已保存到相册" else "保存失败，请重试", Toast.LENGTH_SHORT).show()
         }
     }
-}
-
-@Composable
-private fun InstantControlPanel(
-    cameraImageResource: Int,
-    filmImageResource: Int,
-    captureEnabled: Boolean,
-    onCameraClick: () -> Unit,
-    onFilmClick: () -> Unit,
-    compact: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        color = INSTANT_PANEL_COLOR,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        shadowElevation = 8.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(
-                    start = 18.dp,
-                    top = if (compact) 14.dp else 18.dp,
-                    end = 18.dp,
-                    bottom = 12.dp,
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                InstantSelectionTile(
-                    imageResource = cameraImageResource,
-                    contentDescription = "选择拍立得机型",
-                    onClick = onCameraClick,
-                )
-                InstantCaptureButton(
-                    enabled = captureEnabled,
-                    onClick = {},
-                )
-                InstantSelectionTile(
-                    imageResource = filmImageResource,
-                    contentDescription = "选择拍立得相纸",
-                    onClick = onFilmClick,
-                )
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            InstantEnvironmentPill(
-                text = "当前光线：分析中",
-            )
-        }
+    val storage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) save() else Toast.makeText(context, "需要存储权限才能保存", Toast.LENGTH_SHORT).show()
     }
-}
-
-@Composable
-private fun InstantSelectionTile(
-    imageResource: Int,
-    contentDescription: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier
-            .size(72.dp)
-            .clickable(onClick = onClick),
-        color = INSTANT_SELECTOR_COLOR,
-        shape = RoundedCornerShape(12.dp),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(8.dp),
-        ) {
-            Image(
-                painter = painterResource(imageResource),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+    fun fail() {
+        capturing = false
+        Toast.makeText(context, "试拍失败，请重试", Toast.LENGTH_SHORT).show()
     }
-}
-
-@Composable
-private fun InstantEnvironmentPill(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.height(38.dp),
-        color = INSTANT_LIGHT_STATUS_COLOR,
-        shape = RoundedCornerShape(20.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.WbSunny,
-                contentDescription = null,
-                tint = INSTANT_SUN_COLOR,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = text,
-                color = INSTANT_TEXT_COLOR,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun InstantTopControls(
-    onBack: () -> Unit,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        InstantToolbarAction(
-            icon = Icons.AutoMirrored.Outlined.ArrowBack,
-            label = "返回",
-            onClick = onBack,
-        )
-        InstantToolbarAction(
-            icon = Icons.Outlined.Settings,
-            label = "设置",
-            onClick = onOpenSettings,
-        )
-    }
-}
-
-@Composable
-private fun InstantToolbarAction(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .size(width = 64.dp, height = 54.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = Color.White,
-            modifier = Modifier.size(26.dp),
-        )
-        Text(
-            text = label,
-            color = Color.White.copy(alpha = 0.82f),
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun InstantFilmViewfinder(
-    frameResource: Int,
-    hasCameraPermission: Boolean,
-    cameraSessionId: Int,
-    onRequestPermission: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(
-        modifier = modifier.background(Color.Black),
-    ) {
-        val imageWidth = maxWidth * IMAGE_WIDTH_FRACTION
-        val imageHeight = maxHeight * IMAGE_HEIGHT_FRACTION
-        val imageTop = maxHeight * IMAGE_TOP_FRACTION
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = imageTop)
-                .size(width = imageWidth, height = imageHeight)
-                .clip(RoundedCornerShape(2.dp)),
-        ) {
-            if (hasCameraPermission) {
-                key(cameraSessionId) {
-                    CameraPreviewView(
-                        meteringConfig = MeteringConfig(
-                            mode = MeteringMode.AVERAGE,
-                            previewAspectRatio = IMAGE_ASPECT_RATIO.toDouble(),
-                        ),
-                        targetZoomRatio = 1f,
-                        freezeRequestId = 0,
-                        shouldCaptureFrame = false,
-                        onMeteringResult = {},
-                        onFrameCaptured = {},
-                        onOpticsAvailable = {},
-                        onZoomStateChanged = {},
-                        onReady = {},
-                        onError = {},
-                        modifier = Modifier.fillMaxSize(),
-                    )
+    val tilt by animateFloatAsState(if (result == null) 0f else 2f, tween(370), label = "相纸显影")
+    Box(Modifier.fillMaxSize()) {
+        Notebook(instant = true) {
+            NotebookHeader(if (result == null) "拍立得" else "试拍小记", ::back,
+                { if (result == null) settings = true else details = true }, result != null)
+            Box(Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.aspectRatio(PREVIEW_ASPECT_RATIO).rotate(tilt)) {
+                    BoxWithConstraints(Modifier.fillMaxSize().shadow(5.dp, RoundedCornerShape(5.dp))
+                        .background(Color.Black)) {
+                        val w = maxWidth * IMAGE_WIDTH_FRACTION
+                        val h = maxHeight * IMAGE_HEIGHT_FRACTION
+                        val top = maxHeight * IMAGE_TOP_FRACTION
+                        Box(Modifier.align(Alignment.TopCenter).offset(y = top).size(w, h).clip(RoundedCornerShape(2.dp))) {
+                            if (hasPermission) {
+                                CameraPreviewView(
+                                    meteringConfig = MeteringConfig(mode = MeteringMode.AVERAGE,
+                                        previewAspectRatio = IMAGE_ASPECT_RATIO.toDouble()),
+                                    targetZoomRatio = 1f, freezeRequestId = request,
+                                    shouldCaptureFrame = capturing, enableHighResolutionCapture = true,
+                                    onMeteringResult = { ready = it.ev100.isFinite() },
+                                    onFrameCaptured = { frame ->
+                                        if (frame == null || frame.requestId != request) {
+                                            fail()
+                                        } else {
+                                            val id = request
+                                            scope.launch {
+                                                val output = withContext(Dispatchers.Default) {
+                                                    try {
+                                                        runCatching {
+                                                            composeInstantPrint(context, frame.bitmap, film.frameResource)
+                                                        }.getOrNull()
+                                                    } finally {
+                                                        frame.bitmap.recycle()
+                                                    }
+                                                }
+                                                if (id == request && capturing) {
+                                                    if (output == null) fail() else photo = output
+                                                    capturing = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onOpticsAvailable = {}, onZoomStateChanged = {}, onReady = {},
+                                    onError = { ready = false; fail() }, modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                CameraPermissionPlaceholder({
+                                    if (requested) {
+                                        context.startActivity(android.content.Intent(
+                                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            android.net.Uri.parse("package:" + context.packageName)))
+                                    } else {
+                                        requested = true
+                                        permissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                }, Modifier.fillMaxSize())
+                            }
+                        }
+                        if (result == null) {
+                            Image(painterResource(film.frameResource), null, Modifier.fillMaxSize(),
+                                contentScale = ContentScale.FillBounds)
+                        } else {
+                            Image(result.asImageBitmap(), "拍立得相纸预览", Modifier.fillMaxSize(),
+                                contentScale = ContentScale.FillBounds)
+                        }
+                    }
+                    Washi(Modifier.align(Alignment.TopCenter).offset(y = (-9).dp).rotate(-5f))
                 }
+            }
+            if (result == null) {
+                LiveStrip(when {
+                    !hasPermission -> "请先开启相机权限"
+                    capturing -> "正在装裱相纸…"
+                    !ready -> "相机准备中…"
+                    else -> "看看相纸里的构图吧"
+                })
+                ShutterRow(camera.imageResource, "mini 12", film.imageResource, film.name.removePrefix("instax mini "),
+                    hasPermission && ready && !capturing,
+                    { if (!capturing) selector = InstantSelector.CAMERA },
+                    { if (!capturing) selector = InstantSelector.FILM },
+                    { request++; capturing = true })
             } else {
-                CameraPermissionPlaceholder(
-                    onRequestPermission = onRequestPermission,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                AdviceBubble("相纸预览", "看看主体有没有被边框裁掉", false) { details = true }
+                PrintActions(saving, { photo = null }) {
+                    if (Build.VERSION.SDK_INT < 29 && ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                        storage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    } else save()
+                }
             }
         }
-
-        Image(
-            painter = painterResource(frameResource),
-            contentDescription = null,
-            contentScale = ContentScale.FillBounds,
-            modifier = Modifier.fillMaxSize(),
-        )
+        selector?.let {
+            InstantSelectorSheet(it, selectedCameraId, selectedFilmId, { selector = null },
+                { id -> selectedCameraId = id; selector = null },
+                { id -> selectedFilmId = id; selector = null })
+        }
     }
+    if (settings) HomeSettingsDialog(themeStyle, onThemeStyleChanged, null) { settings = false }
+    if (details) AlertDialog(
+        onDismissRequest = { details = false }, title = { Text(camera.name) },
+        text = { Text(film.name + " · ISO " + film.iso +
+            "\n\n仅预览手机照片的裁切和相纸边框，未模拟拍立得自动曝光或闪光效果。") },
+        confirmButton = { TextButton({ details = false }) { Text("知道了") } },
+    )
+}
+
+// Preserve the same central crop and 46 × 62 opening as the live mini viewfinder.
+private fun composeInstantPrint(context: Context, source: Bitmap, frameId: Int): Bitmap {
+    val scale = minOf(source.width / 46, source.height / 62, 36).coerceAtLeast(1)
+    val print = Bitmap.createBitmap(54 * scale, 86 * scale, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(print)
+    val crop = instantCrop(source.width, source.height)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    canvas.drawBitmap(source, Rect(crop.left, crop.top, crop.right, crop.bottom),
+        Rect(4 * scale, 7 * scale, 50 * scale, 69 * scale), paint)
+    val border = BitmapFactory.decodeResource(context.resources, frameId)
+    canvas.drawBitmap(border, null, Rect(0, 0, print.width, print.height), paint)
+    border.recycle()
+    return print
+}
+
+internal data class InstantCrop(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+internal fun instantCrop(width: Int, height: Int): InstantCrop {
+    val w = minOf(width, (height * IMAGE_ASPECT_RATIO).toInt())
+    val h = minOf(height, (width / IMAGE_ASPECT_RATIO).toInt())
+    val left = (width - w) / 2
+    val top = (height - h) / 2
+    return InstantCrop(left, top, left + w, top + h)
 }
 
 @Composable
@@ -472,52 +322,6 @@ private fun CameraPermissionPlaceholder(
         Button(onClick = onRequestPermission) {
             Text("授予相机权限")
         }
-    }
-}
-
-@Composable
-private fun InstantCaptureButton(
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var isPressed by remember { mutableStateOf(false) }
-    val innerScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.66f else 1f,
-        animationSpec = tween(durationMillis = 120),
-        label = "instantCaptureScale",
-    )
-
-    LaunchedEffect(isPressed) {
-        if (isPressed) {
-            delay(140L)
-            isPressed = false
-            onClick()
-        }
-    }
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .size(INSTANT_CONTROL_BUTTON_SIZE)
-            .alpha(if (enabled) 1f else 0.45f)
-            .background(INSTANT_SHUTTER_RED, CircleShape)
-            .clip(CircleShape)
-            .clickable(enabled = enabled && !isPressed) {
-                isPressed = true
-            },
-    ) {
-        Box(
-            modifier = Modifier
-                .size(76.dp)
-                .background(Color.White, CircleShape),
-        )
-        Box(
-            modifier = Modifier
-                .size(68.dp)
-                .scale(innerScale)
-                .background(INSTANT_SHUTTER_RED, CircleShape),
-        )
     }
 }
 
@@ -547,7 +351,7 @@ private fun InstantSelectorSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 22.dp),
+                    .navigationBarsPadding().padding(top = 12.dp, bottom = 22.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -673,11 +477,3 @@ private const val IMAGE_ASPECT_RATIO = 46f / 62f
 private const val IMAGE_WIDTH_FRACTION = 46f / 54f
 private const val IMAGE_HEIGHT_FRACTION = 62f / 86f
 private const val IMAGE_TOP_FRACTION = 7f / 86f
-private val INSTANT_CONTROL_BUTTON_SIZE = 88.dp
-private val INSTANT_TOOLBAR_GREEN = Color(0xFF10372C)
-private val INSTANT_PANEL_COLOR = Color(0xFFFBFCF9)
-private val INSTANT_SELECTOR_COLOR = Color(0xFFF0F2EF)
-private val INSTANT_LIGHT_STATUS_COLOR = Color(0xFFF8F3E7)
-private val INSTANT_TEXT_COLOR = Color(0xFF17251F)
-private val INSTANT_SUN_COLOR = Color(0xFFD3A52B)
-private val INSTANT_SHUTTER_RED = Color(0xFFE45649)

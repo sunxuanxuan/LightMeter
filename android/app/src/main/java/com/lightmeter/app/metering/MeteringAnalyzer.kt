@@ -520,6 +520,7 @@ class MeteringAnalyzer(
         )
     }
 
+    @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
     private fun luminanceRangeFor(image: ImageProxy): YuvLuminanceRange {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             image.image?.let { sourceImage ->

@@ -77,7 +77,7 @@ fun CameraPreviewView(
 
     LaunchedEffect(freezeRequestId, shouldCaptureFrame) {
         if (shouldCaptureFrame && freezeRequestId > 0) {
-            if (enableHighResolutionCapture) {
+            if (enableHighResolutionCapture && cameraController.hasImageCapture) {
                 currentOnFreezePlaceholderCaptured.value(
                     freezeRequestId,
                     previewView.bitmap,

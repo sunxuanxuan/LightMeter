@@ -13,6 +13,7 @@ internal enum class YuvLuminanceRange(
 }
 
 internal object YuvLuminance {
+    @androidx.annotation.RequiresApi(33)
     fun rangeForDataSpace(dataSpace: Int): YuvLuminanceRange? {
         return when (DataSpace.getRange(dataSpace)) {
             DataSpace.RANGE_FULL -> YuvLuminanceRange.FULL

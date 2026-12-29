@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
+import com.lightmeter.app.ui.theme.AppThemeStyle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +27,13 @@ class MainActivity : ComponentActivity() {
             }
             var themeStyle by remember {
                 mutableStateOf(settingsStore.load().themeStyle)
+            }
+            SideEffect {
+                val light = themeStyle == AppThemeStyle.LIGHT
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = light
+                    isAppearanceLightNavigationBars = light
+                }
             }
             LightMeterTheme(themeStyle = themeStyle) {
                 if (BuildConfig.DEBUG) {

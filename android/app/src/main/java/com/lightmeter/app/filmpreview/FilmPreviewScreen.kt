@@ -17,13 +17,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,8 +30,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,20 +38,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,13 +71,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -94,14 +88,17 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lightmeter.app.R
 import com.lightmeter.app.camera.CameraOptics
 import com.lightmeter.app.camera.CameraZoomState
 import com.lightmeter.app.camera.ViewfinderProjection
@@ -110,18 +107,14 @@ import com.lightmeter.app.exposure.FrameFormat
 import com.lightmeter.app.metering.ExposureSnapshot
 import com.lightmeter.app.metering.MeteringConfig
 import com.lightmeter.app.metering.MeteringMode
-import com.lightmeter.app.R
-import com.lightmeter.app.ui.CameraPermissionState
-import com.lightmeter.app.ui.CameraPreviewView
-import com.lightmeter.app.ui.CameraViewfinderMask
+import com.lightmeter.app.ui.*
 import com.lightmeter.app.ui.theme.AppThemeStyle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun FilmPreviewRoute(
@@ -539,14 +532,11 @@ private fun FilmPreviewWorkspace(
             if (previewResult.second != null) {
                 frozenFrame = previewResult.first
                 simulatedFrame = previewResult.second
-            } else if (frozenFrame == null) {
-                frozenFrame = previewResult.first
-            } else if (previewResult.first !== source) {
-                previewResult.first.recycle()
+            } else {
+                if (previewResult.first !== source) previewResult.first.recycle()
+                onFreezeCaptureFailed()
             }
-            if (deriveExposureFromFrozenFrame) {
-                isHighResolutionCapturePending = false
-            }
+            isHighResolutionCapturePending = false
         }
     }
 
@@ -564,44 +554,36 @@ private fun FilmPreviewWorkspace(
         comparisonSplit = 0.5f
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(PREVIEW_PANEL_COLOR),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            PreviewTopControls(
-                onBack = if (state.isFrozen) onResumeLive else onBack,
-                onOpenSettings = { showsSettings = true },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PREVIEW_TOOLBAR_GREEN)
-                    .statusBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
+    val ready = state.isFrozen && simulatedFrame != null && frozenFrame != null
+    var compare by remember(state.freezeRequestId) { mutableStateOf(false) }
+    var details by remember(state.freezeRequestId) { mutableStateOf(false) }
+    val advice = filmAdvice(state.evaluation?.adviceCode, preset.flash)
+    BackHandler(selector != null) { selector = null }
+    BackHandler(ready && compare) { compare = false }
+    BackHandler(isSavingPhoto) { /* Keep the source alive until export completes. */ }
+    Box(Modifier.fillMaxSize()) {
+        Notebook {
+            NotebookHeader(
+                title = if (ready) "试拍小记" else "一拍即合",
+                onBack = {
+                    when {
+                        isSavingPhoto -> Unit
+                        ready && compare -> compare = false
+                        state.isFrozen -> onResumeLive()
+                        else -> onBack()
+                    }
+                },
+                onAction = { if (ready) details = true else if (!state.isFrozen) showsSettings = true },
+                info = ready,
             )
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(PREVIEW_PANEL_COLOR),
+            FilmPrint(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                ready = ready,
+                label = preset.controlLabel(),
+                compare = compare,
+                onCompare = { compare = !compare },
             ) {
-                val compact = maxHeight < 650.dp
-                val controlPanelHeight = if (compact) 184.dp else 196.dp
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(PREVIEW_TOOLBAR_GREEN),
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(PREVIEW_ASPECT_RATIO)
-                        .offset(y = (-1).dp)
-                        .background(Color.Black)
-                        .onSizeChanged { previewSize = it }
-                ) {
+                Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { previewSize = it }) {
                     when (permissionState) {
                         CameraPermissionState.GRANTED -> key(cameraSessionId) {
                             CameraPreviewView(
@@ -685,6 +667,10 @@ private fun FilmPreviewWorkspace(
                         val source = frozenFrame
                         val simulated = simulatedFrame
                         when {
+                            simulated != null && !compare -> Image(
+                                simulated.asImageBitmap(), "模拟成片", Modifier.fillMaxSize(),
+                                contentScale = ContentScale.FillBounds, filterQuality = FilterQuality.High,
+                            )
                             source != null && simulated != null -> {
                                 FilmSimulationComparison(
                                     source = source,
@@ -695,7 +681,8 @@ private fun FilmPreviewWorkspace(
                                 )
                             }
 
-                            source != null -> {
+                            source == null -> SimulationLoadingOverlay(Modifier.fillMaxSize())
+                            else -> {
                                 Image(
                                     bitmap = source.asImageBitmap(),
                                     contentDescription = "冻结的手机画面",
@@ -714,33 +701,47 @@ private fun FilmPreviewWorkspace(
                     }
                 }
 
-                PreviewControlPanel(
-                    preset = preset,
-                    cameraImageResource = presetImageResource(preset)
-                        ?: R.drawable.bottom_camera_left,
-                    filmImageResource = filmImageResource(preset.film),
-                    isFrozen = state.isFrozen,
-                    isResultReady = simulatedFrame != null,
-                    isDownloadReady = !isHighResolutionCapturePending,
-                    isSavingPhoto = isSavingPhoto,
-                    captureEnabled = state.isFrozen ||
-                        (
-                            state.isCameraReady &&
-                                state.meteredEv100 != null
-                            ),
-                    environmentText = environmentLightText(state.evaluation),
-                    onCameraClick = { selector = PreviewSelector.CAMERA },
-                    onCaptureClick = if (state.isFrozen) onResumeLive else onFreezePreview,
-                    onFilmClick = { selector = PreviewSelector.FILM },
-                    onReturnClick = onResumeLive,
-                    onDownloadClick = ::requestPhotoSave,
-                    compact = compact,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(controlPanelHeight),
+            }
+            if (ready) {
+                AdviceBubble(advice.title, advice.action,
+                    state.evaluation?.adviceCode == PreviewAdviceCode.SUITABLE) { details = true }
+                PrintActions(isSavingPhoto || isHighResolutionCapturePending, onResumeLive, ::requestPhotoSave)
+            } else {
+                LiveStrip(when {
+                    state.isFrozen -> "正在冲洗照片…"
+                    permissionState != CameraPermissionState.GRANTED -> "请先开启相机权限"
+                    state.errorMessage != null -> state.errorMessage
+                    else -> environmentLightText(state.evaluation)
+                })
+                ShutterRow(
+                    presetImageResource(preset) ?: R.drawable.bottom_camera_left, preset.controlLabel(),
+                    filmImageResource(preset.film), preset.film.controlLabel(),
+                    !state.isFrozen && permissionState == CameraPermissionState.GRANTED &&
+                        state.isCameraReady && state.meteredEv100 != null,
+                    onCamera = { if (!state.isFrozen) selector = PreviewSelector.CAMERA },
+                    onFilm = { if (!state.isFrozen) selector = PreviewSelector.FILM },
+                    onCapture = onFreezePreview,
                 )
             }
+        }
+        if (ready && details) {
+            AlertDialog(
+                onDismissRequest = { details = false },
+                title = { Text(advice.title) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(advice.action)
+                        Text(preset.displayName + "\n" + preset.film.name)
+                        Text(preset.parameterSummary())
+                        state.evaluation?.sceneDeltaEv?.let {
+                            Text(String.format(Locale.US, "预计曝光偏差  %+.1f EV", it))
+                        }
+                        Text("根据现场光估算，未模拟闪光灯补光。实际效果还会受冲洗和扫描影响。")
+                    }
+                },
+                confirmButton = { TextButton({ details = false }) { Text("知道了") } },
+            )
         }
 
         selector?.let { activeSelector ->
@@ -778,186 +779,38 @@ private fun FilmPreviewWorkspace(
 }
 
 @Composable
-private fun PreviewControlPanel(
-    preset: DisposableCameraPreset,
-    cameraImageResource: Int,
-    filmImageResource: Int,
-    isFrozen: Boolean,
-    isResultReady: Boolean,
-    isDownloadReady: Boolean,
-    isSavingPhoto: Boolean,
-    captureEnabled: Boolean,
-    environmentText: String,
-    onCameraClick: () -> Unit,
-    onCaptureClick: () -> Unit,
-    onFilmClick: () -> Unit,
-    onReturnClick: () -> Unit,
-    onDownloadClick: () -> Unit,
-    compact: Boolean,
-    modifier: Modifier = Modifier,
+private fun FilmPrint(
+    modifier: Modifier, ready: Boolean, label: String, compare: Boolean, onCompare: () -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    Surface(
-        modifier = modifier,
-        color = PREVIEW_PANEL_COLOR,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        shadowElevation = 8.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(
-                    start = 18.dp,
-                    top = if (compact) 14.dp else 18.dp,
-                    end = 18.dp,
-                    bottom = 12.dp,
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (isFrozen && isResultReady) {
-                PreviewResultActions(
-                    isDownloadReady = isDownloadReady,
-                    isSavingPhoto = isSavingPhoto,
-                    onReturnClick = onReturnClick,
-                    onDownloadClick = onDownloadClick,
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PreviewSelectionTile(
-                        imageResource = cameraImageResource,
-                        contentDescription = "选择机型：${preset.controlLabel()}",
-                        enabled = !isFrozen,
-                        onClick = onCameraClick,
-                    )
-                    PreviewFreezeButton(
-                        isFrozen = isFrozen,
-                        enabled = captureEnabled,
-                        onClick = onCaptureClick,
-                    )
-                    PreviewSelectionTile(
-                        imageResource = filmImageResource,
-                        contentDescription = "选择底片：${preset.film.controlLabel()}",
-                        enabled = !isFrozen,
-                        onClick = onFilmClick,
-                    )
+    val arrival by animateFloatAsState(if (ready) 1f else 0f, tween(320), label = "冲印")
+    val tilt by animateFloatAsState(if (ready && !compare) -2.2f else 0f, tween(320), label = "相纸落下")
+    BoxWithConstraints(modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+        // Size the paper around the whole frame, leaving the controls outside the image.
+        val caption = if (ready) 48.dp else 0.dp
+        val width = minOf(maxWidth - 16.dp, (maxHeight - caption - 16.dp) * PREVIEW_ASPECT_RATIO)
+            .coerceAtLeast(1.dp)
+        Box(Modifier.graphicsLayer {
+            translationY = if (ready) 15.dp.toPx() * (1f - arrival) else 0f
+            rotationZ = tilt
+        }) {
+            Column(Modifier.shadow(6.dp, RoundedCornerShape(5.dp)).background(Paper).padding(8.dp)) {
+                Box(Modifier.size(width, width / PREVIEW_ASPECT_RATIO)) { content() }
+                if (ready) {
+                    Row(Modifier.size(width, caption), verticalAlignment = Alignment.CenterVertically) {
+                        Text("♥ ", color = Strawberry, fontSize = 17.sp)
+                        Text(label, Modifier.weight(1f), color = Ink, fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onCompare, contentPadding = PaddingValues(3.dp)) {
+                            Text(if (compare) "看整张" else "对比原图", color = Ink, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
-            Spacer(modifier = Modifier.weight(1f))
-            EnvironmentLightPill(text = environmentText)
-        }
-    }
-}
-
-@Composable
-private fun PreviewSelectionTile(
-    imageResource: Int,
-    contentDescription: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier
-            .size(72.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .clickable(enabled = enabled, onClick = onClick),
-        color = PREVIEW_SELECTOR_COLOR,
-        shape = RoundedCornerShape(12.dp),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(8.dp),
-        ) {
-            Image(
-                painter = painterResource(imageResource),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun PreviewResultActions(
-    isDownloadReady: Boolean,
-    isSavingPhoto: Boolean,
-    onReturnClick: () -> Unit,
-    onDownloadClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PreviewFreezeButton(
-            isFrozen = true,
-            enabled = !isSavingPhoto,
-            onClick = onReturnClick,
-        )
-        Surface(
-            color = PREVIEW_SHUTTER_RED,
-            shape = CircleShape,
-            modifier = Modifier
-                .size(CONTROL_BUTTON_SIZE)
-                .alpha(if (isDownloadReady && !isSavingPhoto) 1f else 0.6f)
-                .clickable(
-                    enabled = isDownloadReady && !isSavingPhoto,
-                    onClick = onDownloadClick,
-                ),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (!isDownloadReady || isSavingPhoto) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(28.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = "下载模拟成片",
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EnvironmentLightPill(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.height(38.dp),
-        color = PREVIEW_LIGHT_STATUS_COLOR,
-        shape = RoundedCornerShape(20.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.WbSunny,
-                contentDescription = null,
-                tint = PREVIEW_SUN_COLOR,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = text,
-                color = PREVIEW_TEXT_COLOR,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
+            Washi(Modifier.align(if (ready) Alignment.TopCenter else Alignment.TopStart)
+                .offset(y = (-9).dp).rotate(if (ready) 2f else -8f))
+            Text("✦", Modifier.align(Alignment.TopEnd).offset(7.dp, (-16).dp),
+                color = Color(0xffffbc16), fontSize = 28.sp)
         }
     }
 }
@@ -1087,7 +940,7 @@ private fun SimulationLoadingOverlay(modifier: Modifier = Modifier) {
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "正在生成成片模拟",
+                    text = "正在冲洗照片…",
                     color = Color.White,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1127,7 +980,7 @@ private fun PresetSelectorSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 22.dp),
+                    .navigationBarsPadding().padding(top = 12.dp, bottom = 22.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -1139,7 +992,7 @@ private fun PresetSelectorSheet(
                         ),
                 )
                 Text(
-                    text = if (selector == PreviewSelector.CAMERA) "选择机型" else "底片",
+                    text = if (selector == PreviewSelector.CAMERA) "选择机型" else if (selectedPreset.isFilmSelectable) "选择胶卷" else "这台相机使用固定胶卷",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 22.dp, top = 16.dp, bottom = 12.dp),
@@ -1291,168 +1144,6 @@ private fun FilmPresetOption(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-            )
-        }
-    }
-}
-
-@Composable
-private fun PreviewTopControls(
-    onBack: () -> Unit,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PreviewToolbarAction(
-            icon = Icons.AutoMirrored.Outlined.ArrowBack,
-            label = "返回",
-            onClick = onBack,
-        )
-        PreviewToolbarAction(
-            icon = Icons.Outlined.Settings,
-            label = "设置",
-            onClick = onOpenSettings,
-        )
-    }
-}
-
-@Composable
-private fun PreviewToolbarAction(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .size(width = 64.dp, height = 54.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = Color.White,
-            modifier = Modifier.size(26.dp),
-        )
-        Text(
-            text = label,
-            color = Color.White.copy(alpha = 0.82f),
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun PreviewFreezeButton(
-    isFrozen: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var isCaptureFeedbackVisible by remember { mutableStateOf(false) }
-    val innerRingScale by animateFloatAsState(
-        targetValue = if (isCaptureFeedbackVisible) 0.66f else 1f,
-        animationSpec = tween(durationMillis = 120),
-        label = "captureInnerRingScale",
-    )
-
-    LaunchedEffect(isCaptureFeedbackVisible) {
-        if (isCaptureFeedbackVisible) {
-            delay(CAPTURE_FEEDBACK_DURATION_MS)
-            isCaptureFeedbackVisible = false
-            onClick()
-        }
-    }
-
-    if (isFrozen) {
-        Surface(
-            color = PREVIEW_SELECTOR_COLOR,
-            shape = CircleShape,
-            border = BorderStroke(2.dp, PREVIEW_SHUTTER_RED),
-            modifier = modifier
-                .size(CONTROL_BUTTON_SIZE)
-                .alpha(if (enabled) 1f else 0.6f)
-                .clickable(enabled = enabled, onClick = onClick),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "退出冻结，恢复取景",
-                    tint = PREVIEW_TOOLBAR_GREEN,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-        }
-    } else {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = modifier
-                .size(CONTROL_BUTTON_SIZE)
-                .alpha(if (enabled) 1f else 0.45f)
-                .background(
-                    color = PREVIEW_SHUTTER_RED,
-                    shape = CircleShape,
-                )
-                .clip(CircleShape)
-                .clickable(enabled = enabled && !isCaptureFeedbackVisible) {
-                    isCaptureFeedbackVisible = true
-                },
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(76.dp)
-                    .background(
-                        color = Color.White,
-                        shape = CircleShape,
-                    ),
-            )
-            Box(
-                modifier = Modifier
-                    .size(68.dp)
-                    .scale(innerRingScale)
-                    .background(
-                        color = PREVIEW_SHUTTER_RED,
-                        shape = CircleShape,
-                    ),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ReadOnlyParameter(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = label,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Text(
-                text = value,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
             )
         }
     }
@@ -1695,12 +1386,13 @@ private fun PreviewPermissionContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .verticalScroll(rememberScrollState()).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        Bunny(false, Modifier.size(76.dp))
         Text(
-            text = "胶片预演需要读取相机画面和现场亮度",
+            text = "开启相机，一起看看现场光线吧",
             color = Color.White,
             textAlign = TextAlign.Center,
         )
@@ -1758,7 +1450,7 @@ private fun FilmProfile.controlLabel(): String {
 
 private fun environmentLightText(evaluation: FilmPreviewEvaluation?): String {
     return when (evaluation?.rating) {
-        PreviewSceneRating.GOOD -> "当前光线：适宜"
+        PreviewSceneRating.GOOD -> "光线刚刚好！"
         PreviewSceneRating.CAUTION -> if ((evaluation.sceneDeltaEv ?: 0.0) < 0.0) {
             "当前光线：偏暗"
         } else {
@@ -1773,7 +1465,7 @@ private fun environmentLightText(evaluation: FilmPreviewEvaluation?): String {
 
         PreviewSceneRating.UNAVAILABLE,
         null,
-        -> "当前光线：分析中"
+        -> "正在观察光线…"
     }
 }
 
@@ -1807,17 +1499,6 @@ private const val PREVIEW_RENDER_LONG_EDGE_PX = 1920
 private const val PREVIEW_ZOOM_TOLERANCE = 0.02f
 private const val COMPARISON_MIN_SPLIT = 0f
 private const val COMPARISON_MAX_SPLIT = 1f
-private val CONTROL_BUTTON_SIZE = 88.dp
-private const val CAPTURE_FEEDBACK_DURATION_MS = 140L
-private val PREVIEW_TOOLBAR_GREEN = Color(0xFF10372C)
-private val PREVIEW_PANEL_COLOR = Color(0xFFFBFCF9)
-private val PREVIEW_SELECTOR_COLOR = Color(0xFFF0F2EF)
-private val PREVIEW_LIGHT_STATUS_COLOR = Color(0xFFF8F3E7)
-private val PREVIEW_TEXT_COLOR = Color(0xFF17251F)
-private val PREVIEW_MUTED_TEXT_COLOR = Color(0xFF69756F)
-private val PREVIEW_SUN_COLOR = Color(0xFFD3A52B)
-private val PREVIEW_SHUTTER_RED = Color(0xFFE45649)
-
 private fun Context.hasCameraPermission(): Boolean {
     return ContextCompat.checkSelfPermission(
         this,

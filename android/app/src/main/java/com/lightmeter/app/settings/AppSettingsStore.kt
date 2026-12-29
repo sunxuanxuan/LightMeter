@@ -8,7 +8,7 @@ import com.lightmeter.app.metering.MeteringMode
 import com.lightmeter.app.ui.theme.AppThemeStyle
 
 data class AppSettings(
-    val themeStyle: AppThemeStyle = AppThemeStyle.DARK,
+    val themeStyle: AppThemeStyle = AppThemeStyle.LIGHT,
     val selectedIso: Int = 100,
     val exposureCompensation: Double = 0.0,
     val meteringPreset: MeteringMode = MeteringMode.CENTER_WEIGHTED,

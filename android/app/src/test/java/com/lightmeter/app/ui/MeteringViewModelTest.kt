@@ -176,8 +176,8 @@ class MeteringViewModelTest {
     }
 
     @Test
-    fun appThemeDefaultsToDark() {
-        assertEquals(AppThemeStyle.DARK, AppSettings().themeStyle)
+    fun appThemeDefaultsToLightPaper() {
+        assertEquals(AppThemeStyle.LIGHT, AppSettings().themeStyle)
     }
 
     @Test
